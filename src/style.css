@@ -1,0 +1,39 @@
+/*
+ * Design system: precision training utility.
+ * Neutral charcoal surfaces, cyan selection/interaction, coral targets only;
+ * 4/6px radii, restrained shadows, compact typography and full-width tool bands.
+ */
+:root {
+  --bg-deep: #0a0e1a;
+  --bg-panel: rgba(16, 24, 44, 0.72);
+  --neon: #00d4ff;
+  --neon-dim: #1f5f8f;
+  --violet: #8f7bff;
+  --text: #e8f1ff;
+  --text-dim: #8fa3c8;
+  --danger: #ff4d6a;
+  color-scheme: dark;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family:
+    'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system,
+    sans-serif;
+  background: var(--bg-deep);
+  color: var(--text);
+  user-select: none;
+  -webkit-user-select: none;
+}
