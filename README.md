@@ -57,10 +57,9 @@
 
 | | |
 |---|---|
-| ![网格射击](gridshot-fixed.png) | ![日光训练室](scene-classic.png) |
-| ![深空靶场](scene-range.png) | ![无影白棚](scene-white-room.png) |
-| ![轨道极光](scene-aurora.png) | ![工业廊桥](scene-foundry.png) |
-| ![声音设置](sound-settings-desktop.png) | |
+| ![首页](screenshots/首页截图.png) | ![日光训练室](screenshots/日光训练室.png) |
+| ![工业廊桥](screenshots/工业廊桥.png) | ![灵敏度设置](screenshots/灵敏度自定义.png) |
+| ![准心设置](screenshots/准心自定义.png) | |
 
 ---
 
