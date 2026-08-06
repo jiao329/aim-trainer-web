@@ -53,16 +53,6 @@
 
 ---
 
-## 📸 截图
-
-| | |
-|---|---|
-| ![首页](screenshots/首页截图.png) | ![日光训练室](screenshots/日光训练室.png) |
-| ![工业廊桥](screenshots/工业廊桥.png) | ![灵敏度设置](screenshots/灵敏度自定义.png) |
-| ![准心设置](screenshots/准心自定义.png) | |
-
----
-
 ## 🛠️ 技术栈
 
 | 层面 | 技术 |
