@@ -57,10 +57,10 @@
 
 | | |
 |---|---|
-| ![网格射击](reasonix-gridshot.png) | ![网格射击(修正版)](gridshot-fixed.png) |
-| ![日光训练室](scene-classic.png) | ![深空靶场](scene-range.png) |
-| ![无影白棚](scene-white-room.png) | ![轨道极光](scene-aurora.png) |
-| ![工业廊桥](scene-foundry.png) | ![声音设置](sound-settings-desktop.png) |
+| ![网格射击](gridshot-fixed.png) | ![日光训练室](scene-classic.png) |
+| ![深空靶场](scene-range.png) | ![无影白棚](scene-white-room.png) |
+| ![轨道极光](scene-aurora.png) | ![工业廊桥](scene-foundry.png) |
+| ![声音设置](sound-settings-desktop.png) | |
 
 ---
 
