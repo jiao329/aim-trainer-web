@@ -20,6 +20,3 @@ Thumbs.db
 .reasonix/
 .playwright-mcp/
 reasonix.toml
-
-# 本地截图（不提交仓库）
-screenshots/
