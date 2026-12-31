@@ -10,7 +10,8 @@ export interface ScoreStorage {
 
 export class LocalScoreStorage implements ScoreStorage {
   private key(modeId: string): string {
-    return `aim-trainer-web.best.${modeId}`
+    // 固定加减分的旧成绩仍保留在原键下，不能与按命中间隔计分的成绩直接比较。
+    return `aim-trainer-web.best.v2.${modeId}`
   }
 
   getBest(modeId: string): number | null {

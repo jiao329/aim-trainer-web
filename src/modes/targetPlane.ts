@@ -1,17 +1,6 @@
-import * as THREE from 'three'
+import type { TargetLayout } from './types'
 
-/**
- * Aim Lab-style target board in front of the starting camera.
- * Keeping every target on this world-space plane makes their size and depth
- * stable while the player turns their view.
- */
-export const TARGET_PLANE = {
-  z: -7,
-  minX: -2.65,
-  maxX: 2.65,
-  minY: 0.9,
-  maxY: 3.45,
-} as const
+export const EYE_HEIGHT = 1.6
 
 export const AIM_TRAINER_ROOM = {
   width: 18,
@@ -20,34 +9,33 @@ export const AIM_TRAINER_ROOM = {
   frontZ: 7,
 } as const
 
-export const GRIDSHOT_3X3 = {
-  centerY: 2.15,
-  spacing: 1,
-} as const
+// 按已知视野的实机画面估算相对深度的比例，依据见 README。
+// 固定在世界空间，转头、切换分辨率和视野都不会改变两靶之间的转角。
+const DEPTH = 7
+const CENTER_Y = EYE_HEIGHT + DEPTH * 0.15
+const SPACING = DEPTH / 8
+export const GRIDSHOT_RADIUS = SPACING * 0.4
+export const SIXSHOT_RADIUS = GRIDSHOT_RADIUS * 0.14
 
-export function spawnOnTargetPlane(
-  rng: () => number,
-  out: THREE.Vector3,
-): THREE.Vector3 {
-  return out.set(
-    THREE.MathUtils.lerp(TARGET_PLANE.minX, TARGET_PLANE.maxX, rng()),
-    THREE.MathUtils.lerp(TARGET_PLANE.minY, TARGET_PLANE.maxY, rng()),
-    TARGET_PLANE.z,
-  )
+function grid(side: number, scatter = 0): TargetLayout {
+  const center = (side - 1) / 2
+  return {
+    slotCount: side * side,
+    place(slot, out, rng) {
+      let x = slot % side - center
+      let y = center - Math.floor(slot / side)
+      if (scatter > 0) {
+        // 六目标只在生成时于格中心附近均匀采样圆盘，出现后保持静止。
+        const distance = scatter * Math.sqrt(rng())
+        const angle = rng() * 2 * Math.PI
+        x += Math.cos(angle) * distance
+        y += Math.sin(angle) * distance
+      }
+      out.set(x * SPACING, CENTER_Y + y * SPACING, -DEPTH)
+    },
+  }
 }
 
-/** Returns one of nine fixed slots in the compact grid around screen center. */
-export function spawnOn3x3Grid(
-  rng: () => number,
-  out: THREE.Vector3,
-): THREE.Vector3 {
-  const slot = Math.min(8, Math.floor(rng() * 9))
-  const column = slot % 3
-  const row = Math.floor(slot / 3)
-
-  return out.set(
-    (column - 1) * GRIDSHOT_3X3.spacing,
-    GRIDSHOT_3X3.centerY + (1 - row) * GRIDSHOT_3X3.spacing,
-    TARGET_PLANE.z,
-  )
-}
+export const gridshotLayout = grid(5)
+export const compactLayout = grid(3)
+export const sixshotLayout = grid(5, 0.3)

@@ -1,31 +1,25 @@
 import * as THREE from 'three'
-import { PointerLookController } from './input'
-import { radPerPixel } from './sensitivity'
+import { PointerLookController, type InputMode } from './input'
+import { radiansPerCount, projection } from './sensitivity'
 import { GameSession } from './session'
 import type { ModeConfig } from '../modes/types'
-import { AIM_TRAINER_ROOM } from '../modes/targetPlane'
-import type { GameProfile } from '../store/profiles'
+import { AIM_TRAINER_ROOM, EYE_HEIGHT } from '../modes/targetPlane'
+import { DEFAULT_SETTINGS, type SensitivitySettings } from '../store/settings'
 import type { BackgroundId } from '../store/appearance'
 
-const DEFAULT_CAMERA_VERTICAL_FOV = 70.5328004329168
-
-/**
- * 3D 场景引擎（M0 版）
- *
- * 职责：渲染器/场景/相机生命周期、环境搭建（暗色背景 + 网格地面 +
- * 霓虹装饰）、Pointer Lock 视角旋转、RAF 主循环。
- * 目标生成与射击逻辑属于后续里程碑，M0 仅提供可自由转动的空场景。
- */
 export class Engine {
   private renderer: THREE.WebGLRenderer
   private scene: THREE.Scene
   private camera: THREE.PerspectiveCamera
   private look: PointerLookController
 
-  private clock = new THREE.Clock()
+  private lastTick: number | null = null
+  private needsRender = true
+  private settings = DEFAULT_SETTINGS
+  private radians = radiansPerCount(this.settings)
+  onInputModeChange: ((mode: InputMode) => void) | null = null
   private yaw = 0
   private pitch = 0
-  private radPerPx = 0
   /** 复用的旋转 buffer，避免鼠标移动高频路径上的对象分配 */
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ')
   private session: GameSession | null = null
@@ -35,10 +29,10 @@ export class Engine {
   private targetColor: string
 
   /** 应用游戏档案 + 游戏内灵敏度（由设置面板驱动） */
-  setSensitivity(profile: GameProfile, sensitivity: number): void {
-    this.radPerPx = radPerPixel(profile, sensitivity)
-    this.camera.fov = profile.verticalFovDeg
-    this.camera.updateProjectionMatrix()
+  setSensitivity(settings: SensitivitySettings): void {
+    this.settings = settings
+    this.radians = radiansPerCount(settings)
+    this.onResize()
   }
 
   setBackground(backgroundId: BackgroundId): void {
@@ -51,6 +45,7 @@ export class Engine {
   setTargetColor(color: string): void {
     this.targetColor = color
     this.session?.setTargetColor(color)
+    this.needsRender = true
   }
 
   set onLockChange(handler: ((locked: boolean) => void) | null) {
@@ -75,12 +70,23 @@ export class Engine {
     this.session = session
     // 挂接时同步最新目标颜色：暂停期间改色（session 已 detach）也在恢复时生效
     session.setTargetColor(this.targetColor)
-    this.look.onShoot = () => this.session?.shoot()
+    this.invalidateShadows()
+    this.look.onShoot = () => {
+      this.advanceTime()
+      if (this.session?.shoot()) this.invalidateShadows()
+    }
   }
 
   detach(): void {
     this.session = null
+    this.lastTick = null
     this.look.onShoot = null
+    this.invalidateShadows()
+  }
+
+  private invalidateShadows(): void {
+    this.renderer.shadowMap.needsUpdate = true
+    this.needsRender = true
   }
 
   constructor(
@@ -90,16 +96,12 @@ export class Engine {
   ) {
     this.backgroundId = backgroundId
     this.targetColor = targetColor
-    const width = container.clientWidth || window.innerWidth
-    const height = container.clientHeight || window.innerHeight
-
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    this.renderer.setSize(width, height)
-    this.renderer.shadowMap.enabled = true
+    // 光源及房间固定，转头无需重新绘制 2048² 的阴影贴图。
+    this.renderer.shadowMap.autoUpdate = false
     this.renderer.shadowMap.type = THREE.PCFShadowMap
     container.appendChild(this.renderer.domElement)
 
@@ -107,22 +109,21 @@ export class Engine {
     this.scene.background = new THREE.Color(0x0a0e1a)
     this.scene.fog = new THREE.Fog(0x0a0e1a, 40, 90)
 
-    // Approximately 103 degrees horizontal at 16:9, matching the selected
-    // Valorant profile and the supplied Aim Lab footage more closely.
-    this.camera = new THREE.PerspectiveCamera(
-      DEFAULT_CAMERA_VERTICAL_FOV,
-      width / height,
-      0.1,
-      200,
-    )
-    this.camera.position.set(0, 1.6, 0)
+    this.camera = new THREE.PerspectiveCamera(70, 1, 0.1, 200)
+    this.camera.position.set(0, EYE_HEIGHT, 0)
     this.camera.rotation.order = 'YXZ'
-
+    this.onResize()
     this.buildEnvironment()
 
     this.look = new PointerLookController(this.renderer.domElement, (dx, dy) => this.rotate(dx, dy))
+    this.look.onInputModeChange = (mode) => {
+      // 等待权限、Esc 暂停、切换标签页的时间均不计入训练。
+      this.lastTick = mode === 'unlocked' ? null : performance.now()
+      this.onInputModeChange?.(mode)
+    }
 
     window.addEventListener('resize', this.onResize)
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored)
     this.renderer.setAnimationLoop(this.tick)
   }
 
@@ -136,13 +137,14 @@ export class Engine {
     return document.pointerLockElement === this.renderer.domElement
   }
 
-  private rotate(dxPixels: number, dyPixels: number): void {
-    this.yaw -= dxPixels * this.radPerPx
-    this.pitch -= dyPixels * this.radPerPx
+  private rotate(dx: number, dy: number): void {
+    this.yaw -= dx * this.radians
+    this.pitch -= dy * this.radians
     const limit = Math.PI / 2 - 0.01
     this.pitch = Math.max(-limit, Math.min(limit, this.pitch))
     this.euler.set(this.pitch, this.yaw, 0, 'YXZ')
     this.camera.quaternion.setFromEuler(this.euler)
+    this.needsRender = true
   }
 
   private resetView(): void {
@@ -153,6 +155,7 @@ export class Engine {
 
   private buildEnvironment(): void {
     this.renderer.shadowMap.enabled = this.backgroundId === 'classic'
+    this.invalidateShadows()
     switch (this.backgroundId) {
       case 'classic':
         this.buildClassicEnvironment()
@@ -172,7 +175,7 @@ export class Engine {
     }
   }
 
-  /** 搭建原有 Aim Lab 风格的封闭训练房间。 */
+  /** 封闭训练房间。 */
   private buildClassicEnvironment(): void {
     this.scene.background = new THREE.Color(0x0a0e1a)
     this.scene.fog = new THREE.Fog(0x0a0e1a, 40, 90)
@@ -374,6 +377,7 @@ export class Engine {
     dir.shadow.bias = -0.0002
     dir.shadow.normalBias = 0.02
     dir.shadow.radius = 1.5
+    this.environmentResources.push(dir)
     this.addEnvironmentObject(dir.target)
     this.addEnvironmentObject(dir)
   }
@@ -713,21 +717,40 @@ export class Engine {
   private onResize = (): void => {
     const width = this.container.clientWidth || window.innerWidth
     const height = this.container.clientHeight || window.innerHeight
-    this.camera.aspect = width / height
+    const view = projection(this.settings, width, height)
+    this.camera.aspect = view.aspect
+    this.camera.fov = view.vertical
     this.camera.updateProjectionMatrix()
-    this.renderer.setSize(width, height)
+    const ratio = Math.min(window.devicePixelRatio, 2)
+    if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio)
+    this.renderer.setSize(view.width, view.height)
+    this.needsRender = true
+  }
+
+  private onContextRestored = (): void => {
+    this.invalidateShadows()
+  }
+
+  private advanceTime(): void {
+    if (!this.session || this.lastTick === null) return
+    const now = performance.now()
+    const dt = (now - this.lastTick) / 1000
+    this.lastTick = now
+    this.session.tick(dt)
   }
 
   private tick = (): void => {
-    const dt = this.clock.getDelta()
     this.look.flush()
-    this.session?.tick(dt)
+    this.advanceTime()
+    if (!this.needsRender) return
+    this.needsRender = false
     this.renderer.render(this.scene, this.camera)
   }
 
   dispose(): void {
     this.renderer.setAnimationLoop(null)
     window.removeEventListener('resize', this.onResize)
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored)
     this.look.dispose()
     this.disposeEnvironment()
     this.renderer.dispose()

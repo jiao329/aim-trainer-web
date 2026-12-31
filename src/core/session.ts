@@ -1,16 +1,11 @@
 import * as THREE from 'three'
 import type { ModeConfig } from '../modes/types'
-import { TargetManager } from './target'
-import { SoundFX } from './audio'
+import { TargetManager } from './target.ts'
+import { SoundFX } from './audio.ts'
+import { RoundScore } from './scoring.ts'
 
-/**
- * 单次击杀得分（对齐 Aim Lab 社区公认近似 score ≈ 击杀数 × 1000）。
- * Aim Lab 官方未公开精确公式，此系数为社区广泛接受的最佳近似。
- */
-export const POINTS_PER_KILL = 1000
-
-/** 单次打空（miss）的扣分，为击杀得分的十分之一，分数最低为 0 */
-export const MISS_PENALTY = 100
+// 累计帧间隔时吸收浮点舍入误差，避免在整秒边界上多等一帧。
+const TIME_EPSILON = 1e-9
 
 export type Phase = 'idle' | 'countdown' | 'running' | 'ended'
 
@@ -28,16 +23,11 @@ export interface HudState {
 }
 
 /**
- * 游戏会话 —— 一局游戏的状态机与规则执行
- *
- * 流程：countdown(3s) → running(duration 秒) → ended
- * 计分（对齐 Aim Lab）：每次命中 +1000 分（社区公认近似 score ≈ 击杀数 × 1000），
- * 打空（miss）扣 100 分（分数最低为 0）。每次射击 shots+1，
- * accuracy = hits/shots。命中率不直接乘入公式，
- * 而是通过 miss 浪费时间 → 击杀数减少 → 分数降低来间接影响。
- * 命中目标立即重生，保持目标总数恒定。
+ * 倒数三秒后开始计分，命中目标立即换位，保持目标总数恒定。
  */
 export class GameSession {
+  private readonly camera: THREE.PerspectiveCamera
+  private readonly config: ModeConfig
   private targets: TargetManager
   private sound = new SoundFX()
   private raycaster = new THREE.Raycaster()
@@ -45,19 +35,20 @@ export class GameSession {
   private phase: Phase = 'idle'
   private countdown = 0
   private timeLeft: number
-  private score = 0
-  private hits = 0
-  private shots = 0
+  private readonly score: RoundScore
   private lastHud: HudState | null = null
   private onHudCb: ((s: HudState) => void) | null = null
   private onEndCb: ((s: HudState) => void) | null = null
 
   constructor(
     scene: THREE.Scene,
-    private camera: THREE.PerspectiveCamera,
-    private config: ModeConfig,
+    camera: THREE.PerspectiveCamera,
+    config: ModeConfig,
     targetColor?: string,
   ) {
+    this.camera = camera
+    this.config = config
+    this.score = new RoundScore(config.scoring)
     this.timeLeft = config.duration
     this.targets = new TargetManager(scene, config, targetColor)
   }
@@ -78,52 +69,54 @@ export class GameSession {
   start(): void {
     this.phase = 'countdown'
     this.countdown = 3
-    this.score = 0
-    this.hits = 0
-    this.shots = 0
+    this.score.reset()
     this.timeLeft = this.config.duration
     this.sound.prepare()
     this.targets.spawnAll()
     this.emitHud()
   }
 
-  /** 射击（准星在屏幕中心，Pointer Lock 模式） */
-  shoot(): void {
-    if (this.phase !== 'running') return
-    this.shots++
+  /** 命中返回 true，此时目标已换位，需更新阴影。 */
+  shoot(): boolean {
+    if (this.phase !== 'running') return false
+    // 两次渲染之间可能已经转过视角。setFromCamera 读取世界矩阵。
+    this.camera.updateWorldMatrix(true, false)
     this.raycaster.setFromCamera(this.aimPoint, this.camera)
     const hit = this.targets.raycast(this.raycaster)
+    this.score.record(hit !== null, this.config.duration - this.timeLeft)
     if (hit) {
-      this.hits++
-      this.score += POINTS_PER_KILL
       this.targets.hit(hit)
       this.sound.hit()
     } else {
-      this.score = Math.max(0, this.score - MISS_PENALTY)
       this.sound.miss()
     }
     this.emitHud()
+    return hit !== null
   }
 
   /** 每帧驱动（由 Engine 调用） */
   tick(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return
     if (this.phase === 'countdown') {
       this.countdown -= dt
-      if (this.countdown <= 0) {
-        this.countdown = 0
-        this.phase = 'running'
+      if (this.countdown > TIME_EPSILON) {
+        this.emitHud()
+        return
       }
+      // 跨过倒计时终点的时间也属于本局。
+      dt = Math.max(0, -this.countdown)
+      this.countdown = 0
+      this.phase = 'running'
+    }
+    if (this.phase !== 'running') return
+    this.timeLeft -= dt
+    if (this.timeLeft <= TIME_EPSILON) {
+      this.timeLeft = 0
+      this.phase = 'ended'
+      const result = this.emitHud()
+      this.onEndCb?.(result)
+    } else {
       this.emitHud()
-    } else if (this.phase === 'running') {
-      this.timeLeft -= dt
-      if (this.timeLeft <= 0) {
-        this.timeLeft = 0
-        this.phase = 'ended'
-        this.emitHud()
-        this.onEndCb?.(this.hud())
-      } else {
-        this.emitHud()
-      }
     }
   }
 
@@ -132,35 +125,32 @@ export class GameSession {
     this.sound.dispose()
   }
 
-  private hud(): HudState {
-    const elapsed = this.config.duration - this.timeLeft
-    return {
-      phase: this.phase,
-      countdown: Math.max(0, Math.ceil(this.countdown)),
-      timeLeft: Math.max(0, Math.ceil(this.timeLeft)),
-      score: this.score,
-      hits: this.hits,
-      shots: this.shots,
-      accuracy: this.shots === 0 ? 0 : (this.hits / this.shots) * 100,
-      avgKillTime: this.hits === 0 ? null : elapsed / this.hits,
-    }
-  }
-
-  /** 仅当数值变化时推送，避免每帧触发 Vue 更新 */
-  private emitHud(): void {
-    const hud = this.hud()
+  /** 数值不变的帧直接复用快照。 */
+  private emitHud(): HudState {
+    const countdown = Math.max(0, Math.ceil(this.countdown - TIME_EPSILON))
+    const timeLeft = Math.max(0, Math.ceil(this.timeLeft - TIME_EPSILON))
     const prev = this.lastHud
     if (
-      !prev ||
-      prev.phase !== hud.phase ||
-      prev.countdown !== hud.countdown ||
-      prev.timeLeft !== hud.timeLeft ||
-      prev.score !== hud.score ||
-      prev.hits !== hud.hits ||
-      prev.shots !== hud.shots
-    ) {
-      this.lastHud = hud
-      this.onHudCb?.(hud)
+      prev?.phase === this.phase &&
+      prev.countdown === countdown &&
+      prev.timeLeft === timeLeft &&
+      prev.shots === this.score.shots
+    ) return prev
+
+    const elapsed = this.config.duration - this.timeLeft
+    const { hits, shots } = this.score
+    const hud: HudState = {
+      phase: this.phase,
+      countdown,
+      timeLeft,
+      score: this.score.value,
+      hits,
+      shots,
+      accuracy: shots === 0 ? 0 : (hits / shots) * 100,
+      avgKillTime: hits === 0 ? null : elapsed / hits,
     }
+    this.lastHud = hud
+    this.onHudCb?.(hud)
+    return hud
   }
 }

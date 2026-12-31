@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Engine } from './core/engine'
+import type { InputMode } from './core/input'
 import { MusicPlayer } from './core/music'
 import { playUiClick } from './core/uiSound'
 import type { GameSession, HudState } from './core/session'
@@ -47,6 +48,16 @@ const settingsTab = ref<'control' | 'crosshair' | 'scene' | 'sound'>('control')
 const crosshair = ref<CrosshairSettings>(loadCrosshair())
 const appearance = ref<AppearanceSettings>(loadAppearance())
 const sound = ref<SoundSettings>(loadSoundSettings())
+const sensitivity = ref(loadSettings())
+const inputMode = ref<InputMode>('unlocked')
+const inputStatus = computed(() => {
+  if (inputMode.value === 'unlocked') return '等待锁定鼠标…'
+  if (inputMode.value === 'adjusted') return '浏览器使用了兼容模式，系统鼠标加速可能影响手感'
+  if (inputMode.value === 'unknown') return '浏览器未确认原始输入，转身距离可能有偏差'
+  return ''
+})
+const isFullscreen = ref(false)
+const fullscreenHint = ref('')
 const lockHint = ref('')
 
 let engine: Engine | null = null
@@ -64,9 +75,7 @@ onMounted(() => {
     appearance.value.targetColor,
   )
   music = new MusicPlayer(sound.value)
-  // 进入首页即尝试启动背景音乐；浏览器自动播放策略会将其挂起，
-  // 用户的第一次交互（任意点击/按键）时自动恢复播放
-  music.start()
+  // 用户的第一次交互（任意点击/按键）时启动播放。
   startMusicOnGesture = () => {
     music?.start()
     if (startMusicOnGesture) {
@@ -77,7 +86,10 @@ onMounted(() => {
   }
   document.addEventListener('pointerdown', startMusicOnGesture)
   document.addEventListener('keydown', startMusicOnGesture)
-  applySavedSensitivity()
+  engine.setSensitivity(sensitivity.value)
+  engine.onInputModeChange = (mode) => { inputMode.value = mode }
+  document.addEventListener('fullscreenchange', onFullscreenChange)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   // 全局按钮点击音效（事件委托，所有 <button> 自动生效）
   document.addEventListener('click', onDocClick)
   engine.onLockChange = (locked) => {
@@ -111,13 +123,34 @@ onUnmounted(() => {
   music?.dispose()
   music = null
   document.removeEventListener('click', onDocClick)
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
+
+function onVisibilityChange(): void {
+  if (document.hidden && engine?.locked) document.exitPointerLock()
+}
+
+function onFullscreenChange(): void {
+  isFullscreen.value = !!document.fullscreenElement
+}
+
+async function toggleFullscreen(): Promise<void> {
+  fullscreenHint.value = ''
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen()
+    else await document.documentElement.requestFullscreen()
+  } catch {
+    fullscreenHint.value = '浏览器未允许全屏，可尝试按 F11'
+  }
+}
 
 function startGame(mode: ModeConfig): void {
   if (!engine) return
   disposeSession()
   // 首次点击手势内启动背景音乐（满足浏览器自动播放策略）
   music?.start()
+  lockHint.value = ''
   selectedMode.value = mode
   screen.value = 'game'
   paused.value = false
@@ -140,6 +173,8 @@ function startGame(mode: ModeConfig): void {
       resultIsNew.value = prev !== null && isNew
     }
     result.value = s
+    engine?.detach()
+    if (engine?.locked) document.exitPointerLock()
   }
   session.start()
   engine.requestLock()
@@ -210,12 +245,8 @@ function previewSound(s: SoundSettings): void {
 }
 
 function applySettings(s: SensitivitySettings): void {
-  engine?.setSensitivity(findProfile(s.profileId), s.sensitivity)
-}
-
-function applySavedSensitivity(): void {
-  const s = loadSettings()
-  engine?.setSensitivity(findProfile(s.profileId), s.sensitivity)
+  sensitivity.value = s
+  engine?.setSensitivity(s)
 }
 
 /** 全局按钮点击音效：仅响应 <button> 元素的 click */
@@ -230,13 +261,19 @@ function onDocClick(e: MouseEvent): void {
 <template>
   <div class="viewport">
     <div ref="container" class="stage" />
-    <!-- 准心（样式与颜色由设置面板驱动） -->
-    <Crosshair v-if="screen === 'game' && !paused && !result" :settings="crosshair" />
-    <HudView v-if="screen === 'game' && hud" :hud="hud" />
+    <div v-if="screen === 'game' && !paused && !result"
+      class="playfield" :class="{ fitted: sensitivity.display === 'fit16' }">
+      <Crosshair :settings="crosshair" />
+      <HudView v-if="hud" :hud="hud" />
+      <p v-if="inputStatus && hud?.phase === 'countdown'" class="input-status">
+        {{ inputStatus }}
+      </p>
+    </div>
     <SettingsView
       v-if="settingsOpen"
       :key="settingsTab"
       :initial-tab="settingsTab"
+      :initial-sensitivity="sensitivity"
       @apply-sensitivity="applySettings"
       @apply-crosshair="applyCrosshair"
       @apply-appearance="applyAppearance"
@@ -249,6 +286,12 @@ function onDocClick(e: MouseEvent): void {
     <!-- 主菜单 -->
     <Transition name="fade">
       <div v-if="screen === 'menu'" class="menu">
+        <button class="fullscreen-btn" @click="toggleFullscreen">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4" />
+          </svg>
+          {{ isFullscreen ? '退出全屏' : '全屏' }}
+        </button>
         <button
           class="mute-btn"
           :title="sound.muted ? '开启声音' : '静音'"
@@ -275,8 +318,12 @@ function onDocClick(e: MouseEvent): void {
           </div>
           <div class="menu-actions">
             <button class="cta" @click="openSettings('control')">游戏设置</button>
+            <span class="current-profile">
+              {{ findProfile(sensitivity.profileId).shortName }} · {{ Number(sensitivity.sensitivity.toFixed(6)) }}
+              <small>{{ sensitivity.dpi }} DPI</small>
+            </span>
           </div>
-          <p class="hint">点击模式开始 · 锁定鼠标后移动视角，左键射击 · Esc 暂停</p>
+          <p class="hint">{{ fullscreenHint || '点击模式开始 · 锁定鼠标后移动视角，左键射击 · Esc 暂停' }}</p>
         </div>
       </div>
     </Transition>
@@ -344,6 +391,33 @@ function onDocClick(e: MouseEvent): void {
 .stage {
   width: 100%;
   height: 100%;
+  display: grid;
+  place-items: center;
+  background: #000;
+}
+
+.playfield {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+}
+
+.playfield.fitted {
+  width: min(100vw, 100vh * 16 / 9);
+  height: min(100vh, 100vw * 9 / 16);
+}
+
+.input-status {
+  position: absolute;
+  bottom: 24px;
+  right: 28px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: #ffcd8c;
+  background: rgba(10, 16, 30, 0.68);
+  border-radius: 5px;
+  pointer-events: none;
 }
 
 .menu {
@@ -549,9 +623,43 @@ function onDocClick(e: MouseEvent): void {
   opacity: 0;
 }
 
+.fade-leave-active {
+  pointer-events: none;
+}
+
 .menu-actions {
   display: flex;
-  gap: 14px;
+  gap: 18px;
+  align-items: center;
+}
+
+.current-profile {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.current-profile small {
+  display: block;
+  color: #b7c8dd;
+  margin-top: 4px;
+}
+
+.fullscreen-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: absolute;
+  top: 24px;
+  right: 86px;
+  height: 44px;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.fullscreen-btn:hover {
+  color: var(--neon);
 }
 
 /* 主菜单右上角静音按钮 */
@@ -732,6 +840,9 @@ function onDocClick(e: MouseEvent): void {
 }
 
 @media (max-width: 420px) {
+  .menu-actions { gap: 12px; }
+  .cta { padding: 12px 22px; }
+  .current-profile { font-size: 12px; }
   .menu-inner {
     padding: 20px 16px;
   }

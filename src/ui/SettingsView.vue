@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import Crosshair from './Crosshair.vue'
+import ControlSettings from './ControlSettings.vue'
 import { SoundFX } from '../core/audio'
-import {
-  GAME_PROFILES,
-  findProfile,
-  sensitivityRangeOf,
-} from '../store/profiles'
+import { defaultDisplay, findProfile } from '../store/profiles'
 import {
   DEFAULT_SETTINGS,
-  loadSettings,
+  settingsError,
   normalizeSettings,
   saveSettings,
   type SensitivitySettings,
@@ -43,7 +40,7 @@ import {
 
 type SettingsTab = 'control' | 'crosshair' | 'scene' | 'sound'
 
-const props = withDefaults(defineProps<{ initialTab?: SettingsTab }>(), {
+const props = withDefaults(defineProps<{ initialTab?: SettingsTab; initialSensitivity: SensitivitySettings }>(), {
   initialTab: 'control',
 })
 
@@ -57,13 +54,13 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const originalSensitivity = loadSettings()
 const originalCrosshair = loadCrosshair()
 const originalAppearance = loadAppearance()
 const originalSound = loadSoundSettings()
 
 const activeTab = ref<SettingsTab>(props.initialTab)
-const sensitivity = reactive<SensitivitySettings>({ ...originalSensitivity })
+const sensitivity = ref<SensitivitySettings>({ ...props.initialSensitivity })
+const controlRevision = ref(0)
 const crosshair = reactive<CrosshairSettings>({ ...originalCrosshair })
 const appearance = reactive<AppearanceSettings>({ ...originalAppearance })
 const sound = reactive<SoundSettings>({ ...originalSound })
@@ -78,7 +75,9 @@ const tabs: Array<{ id: SettingsTab; label: string; index: string }> = [
   { id: 'sound', label: '声音', index: '04' },
 ]
 
-const range = computed(() => sensitivityRangeOf(findProfile(sensitivity.profileId)))
+const controlError = computed(() => settingsError(sensitivity.value))
+const profile = computed(() => findProfile(sensitivity.value.profileId))
+const fov = computed(() => profile.value.fov)
 const activeTitle = computed(() => tabs.find((tab) => tab.id === activeTab.value)?.label ?? '')
 
 watch(
@@ -105,8 +104,8 @@ function selectHitSound(id: HitSoundId): void {
 }
 
 function apply(): void {
-  const normalizedSensitivity = normalizeSettings({ ...sensitivity })
-  Object.assign(sensitivity, normalizedSensitivity)
+  if (controlError.value) return
+  const normalizedSensitivity = normalizeSettings(sensitivity.value)
   saveSettings(normalizedSensitivity)
   saveCrosshair({ ...crosshair })
   saveAppearance({ ...appearance })
@@ -125,9 +124,16 @@ function cancel(): void {
 }
 
 function resetActive(): void {
-  if (activeTab.value === 'control') Object.assign(sensitivity, DEFAULT_SETTINGS)
+  if (activeTab.value === 'control') {
+    sensitivity.value = { ...DEFAULT_SETTINGS }
+    controlRevision.value++
+  }
   if (activeTab.value === 'crosshair') Object.assign(crosshair, DEFAULT_CROSSHAIR)
-  if (activeTab.value === 'scene') Object.assign(appearance, DEFAULT_APPEARANCE)
+  if (activeTab.value === 'scene') {
+    Object.assign(appearance, DEFAULT_APPEARANCE)
+    sensitivity.value.fov = fov.value.initial
+    sensitivity.value.display = defaultDisplay(profile.value)
+  }
   if (activeTab.value === 'sound') Object.assign(sound, DEFAULT_SOUND)
 }
 </script>
@@ -166,43 +172,9 @@ function resetActive(): void {
         </header>
 
         <div class="settings-content">
-          <div v-if="activeTab === 'control'" class="section-stack control-layout">
-            <div class="field-block">
-              <label for="profile">游戏档案</label>
-              <select id="profile" v-model="sensitivity.profileId">
-                <option v-for="profile in GAME_PROFILES" :key="profile.id" :value="profile.id">
-                  {{ profile.name }}
-                </option>
-              </select>
-              <p>灵敏度数值会按照所选游戏的旋转比例换算。</p>
-            </div>
+          <ControlSettings v-show="activeTab === 'control'" :key="controlRevision" v-model="sensitivity" />
 
-            <div class="field-block">
-              <div class="label-row">
-                <label for="sensitivity">游戏内灵敏度</label>
-                <output>{{ sensitivity.sensitivity }}</output>
-              </div>
-              <input
-                id="sensitivity"
-                v-model.number="sensitivity.sensitivity"
-                type="range"
-                :min="range.min"
-                :max="range.max"
-                :step="range.step"
-              />
-              <input
-                v-model.number="sensitivity.sensitivity"
-                class="number-input"
-                type="number"
-                :min="range.min"
-                :max="range.max"
-                :step="range.step"
-              />
-              <p>有效范围 {{ range.min }} - {{ range.max }}，步进 {{ range.step }}</p>
-            </div>
-          </div>
-
-          <div v-else-if="activeTab === 'crosshair'" class="crosshair-layout">
+          <div v-if="activeTab === 'crosshair'" class="crosshair-layout">
             <div class="preview-stage">
               <span class="preview-label">LIVE PREVIEW</span>
               <Crosshair :settings="crosshair" />
@@ -270,6 +242,22 @@ function resetActive(): void {
           </div>
 
           <div v-else-if="activeTab === 'scene'" class="section-stack">
+            <div class="projection">
+              <label class="field-block">
+                画面比例
+                <select id="display" v-model="sensitivity.display">
+                  <option value="native">适应窗口</option>
+                  <option value="fit16">16:9 等比</option>
+                  <option value="stretch16">16:9 拉伸</option>
+                  <option value="stretch43">4:3 拉伸</option>
+                </select>
+              </label>
+              <label v-if="fov.min !== fov.max" class="field-block">
+                {{ profile.shortName }} 游戏内视野（{{ fov.min }} – {{ fov.max }}）
+                <input id="fov" v-model.number="sensitivity.fov" type="number"
+                  :min="fov.min" :max="fov.max" step="any" />
+              </label>
+            </div>
             <div class="field-block">
               <label>训练背景</label>
               <div class="background-grid">
@@ -314,7 +302,7 @@ function resetActive(): void {
             </div>
           </div>
 
-          <div v-else class="sound-layout">
+          <div v-else-if="activeTab === 'sound'" class="sound-layout">
             <div class="section-stack">
               <label class="master-toggle">
                 <span>
@@ -388,7 +376,9 @@ function resetActive(): void {
           <button type="button" class="text-btn" @click="resetActive">恢复本页默认值</button>
           <div class="footer-actions">
             <button type="button" class="btn" @click="cancel">取消</button>
-            <button type="button" class="btn primary" @click="apply">保存并应用</button>
+            <button type="button" class="btn primary" :disabled="!!controlError" @click="apply">
+              {{ controlError || '保存并应用' }}
+            </button>
           </div>
         </footer>
       </div>
@@ -497,6 +487,7 @@ function resetActive(): void {
 
 .settings-main {
   min-width: 0;
+  min-height: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
@@ -533,6 +524,7 @@ function resetActive(): void {
 
 .settings-content {
   min-height: 0;
+  min-width: 0;
   padding: 26px 28px;
   overflow: auto;
 }
@@ -541,10 +533,6 @@ function resetActive(): void {
   display: grid;
   align-content: start;
   gap: 26px;
-}
-
-.control-layout {
-  max-width: 620px;
 }
 
 .field-block {
@@ -569,24 +557,6 @@ function resetActive(): void {
   line-height: 1.5;
 }
 
-select,
-.number-input {
-  width: 100%;
-  height: 44px;
-  padding: 0 12px;
-  color: #eef5f7;
-  background: #0d1316;
-  border: 1px solid #34434b;
-  border-radius: 4px;
-  outline: none;
-}
-
-select:focus,
-.number-input:focus {
-  border-color: #42bfd5;
-}
-
-.label-row,
 .slider-field > span {
   display: flex;
   align-items: center;
@@ -756,6 +726,23 @@ input[type='checkbox'] {
   width: 40px;
   height: 22px;
   accent-color: #42bfd5;
+}
+
+.projection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 13px;
+}
+
+.projection label { flex: 1 1 200px; }
+.projection select, .projection input {
+  height: 38px;
+  padding: 0 10px;
+  color: #edf5f7;
+  background: #0d1316;
+  border: 1px solid #34434b;
+  border-radius: 4px;
 }
 
 .background-grid {
@@ -992,6 +979,8 @@ input[type='checkbox'] {
   color: #ffffff;
   border-color: #607780;
 }
+
+.btn.primary:disabled { opacity: .55; cursor: default; }
 
 .btn.primary {
   color: #041317;

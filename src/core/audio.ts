@@ -1,4 +1,4 @@
-import { getSoundSettings, type HitSoundId } from '../store/sound'
+import { getSoundSettings, type HitSoundId } from '../store/sound.ts'
 
 /**
  * 音效 —— Web Audio 现场合成，零素材、零体积。
@@ -12,6 +12,7 @@ export class SoundFX {
   prepare(): void {
     try {
       this.ensure()
+      this.noiseBuffer ??= this.makeNoiseBuffer(0.05)
     } catch {
       // 音频不可用时静默降级
     }
@@ -167,10 +168,10 @@ export class SoundFX {
         (window as unknown as { webkitAudioContext?: typeof AudioContext })
           .webkitAudioContext
       if (!Ctor) throw new Error('Web Audio is unavailable')
-      this.ctx = new Ctor()
+      this.ctx = new Ctor({ latencyHint: 'interactive' })
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume()
+      void this.ctx.resume().catch(() => {})
     }
     return this.ctx
   }

@@ -5,7 +5,7 @@ defineProps<{ hud: HudState }>()
 </script>
 
 <template>
-  <!-- 倒计时阶段：屏幕中央大数字 -->
+  <!-- 倒数时保留完整的准心与靶区。 -->
   <div v-if="hud.phase === 'countdown'" class="countdown">
     {{ hud.countdown || 'GO' }}
   </div>
@@ -38,14 +38,13 @@ defineProps<{ hud: HudState }>()
 <style scoped>
 .countdown {
   position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 120px;
+  left: 50%;
+  top: 11%;
+  transform: translate(-50%, -50%);
+  font-size: clamp(38px, 8vh, 80px);
   font-weight: 800;
   color: var(--neon);
-  text-shadow: 0 0 40px rgba(0, 212, 255, 0.6);
+  text-shadow: 0 2px 6px #061020, 0 0 26px rgba(0, 212, 255, 0.5);
   pointer-events: none;
 }
 
@@ -75,7 +74,8 @@ defineProps<{ hud: HudState }>()
 .label {
   font-size: 12px;
   letter-spacing: 0;
-  color: var(--text-dim);
+  color: #cfdeec;
+  text-shadow: 0 1px 3px #081423;
 }
 
 .value {
@@ -83,7 +83,8 @@ defineProps<{ hud: HudState }>()
   font-weight: 800;
   line-height: 1;
   color: var(--text);
-  text-shadow: 0 0 16px rgba(0, 212, 255, 0.35);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 4px #081423, 0 0 16px rgba(0, 212, 255, 0.35);
 }
 
 .stat.score .value {
